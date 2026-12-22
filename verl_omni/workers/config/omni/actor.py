@@ -12,16 +12,84 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Optional
 
 from verl.base_config import BaseConfig
-from verl.workers.config import FSDPActorConfig, VeOmniActorConfig
+from verl.workers.config import FSDPActorConfig, VeOmniActorConfig, VeOmniEngineConfig
 
 __all__ = [
+    "HyperParallelFSDPConfig",
     "OmniLossConfig",
     "OmniActorConfig",
+    "OmniVeOmniEngineConfig",
     "OmniVeOmniActorConfig",
 ]
+
+
+@dataclass
+class HyperParallelFSDPConfig(BaseConfig):
+    """HyperParallel FSDP/HSDP runtime options forwarded to VeOmni's adapter.
+
+    Mirrors VeOmni's ``HyperParallelFSDPConfig`` fields so users can enable
+    HyperParallel communication fusion, multi-block prefetching and reduction
+    intervals from Hydra overrides without modifying ``verl``.
+    """
+
+    comm_fusion: bool = False
+    comm_fusion_vit: Optional[bool] = None
+    forward_prefetch_depth: int = 1
+    backward_prefetch_depth: int = 1
+    reduce_comm_interval: int = 1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.comm_fusion, bool):
+            raise ValueError(f"hyper_parallel.comm_fusion must be a bool, got {self.comm_fusion!r}.")
+        if self.comm_fusion_vit is not None and not isinstance(self.comm_fusion_vit, bool):
+            raise ValueError(
+                f"hyper_parallel.comm_fusion_vit must be a bool or None, got {self.comm_fusion_vit!r}."
+            )
+        for name in ("forward_prefetch_depth", "backward_prefetch_depth", "reduce_comm_interval"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"hyper_parallel.{name} must be a positive integer, got {value!r}.")
+
+
+@dataclass
+class OmniVeOmniEngineConfig(VeOmniEngineConfig):
+    """VeOmni engine config extended with VeOmni's optional HyperParallel backend.
+
+    Keeps native ``fsdp_mode='fsdp2'`` as the default so existing runs are
+    unchanged. Selecting ``fsdp_mode='hyper_fsdp2'`` activates VeOmni's
+    HyperParallel FSDP/HSDP adapter on Ascend NPU.
+    """
+
+    fsdp_mode: str = "fsdp2"
+    reshard_after_backward: bool = True
+    hyper_parallel: HyperParallelFSDPConfig = field(default_factory=HyperParallelFSDPConfig)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        valid_fsdp_modes = ("fsdp2", "hyper_fsdp2")
+        if self.fsdp_mode not in valid_fsdp_modes:
+            raise ValueError(
+                f"Invalid veomni fsdp_mode={self.fsdp_mode!r}; expected one of {list(valid_fsdp_modes)}."
+            )
+        if not isinstance(self.reshard_after_backward, bool):
+            raise ValueError(
+                f"veomni.reshard_after_backward must be a bool, got {self.reshard_after_backward!r}."
+            )
+        if isinstance(self.hyper_parallel, Mapping):
+            kwargs = {k: v for k, v in self.hyper_parallel.items() if k != "_target_"}
+            object.__setattr__(self, "hyper_parallel", HyperParallelFSDPConfig(**kwargs))
+        elif not isinstance(self.hyper_parallel, HyperParallelFSDPConfig):
+            raise ValueError(
+                "veomni.hyper_parallel must be a HyperParallelFSDPConfig or mapping, "
+                f"got {type(self.hyper_parallel).__name__}."
+            )
+        if self.fsdp_mode == "hyper_fsdp2" and self.low_precision_reduce_scatter_comm:
+            raise ValueError("low_precision_reduce_scatter_comm is not supported with fsdp_mode='hyper_fsdp2'.")
 
 
 @dataclass

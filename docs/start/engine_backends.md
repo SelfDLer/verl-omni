@@ -1,6 +1,6 @@
 # Optional Engine Backends
 
-Last updated: 12/17/2026
+Last updated: 12/21/2026
 
 VeRL-Omni trains the policy and reference models with FSDP — the shipped config
 default is `actor.strategy: fsdp`, with `fsdp2` a selectable strategy that many
@@ -107,3 +107,44 @@ run both the backend check and the complete V1 smoke through normal package
 initialization, as described in the [omni integration guide](../contributing/integrating_an_omni_model.md#veomni-backend-optional).
 The smoke allows 1800 seconds for rollout startup because a cold FlashInfer
 kernel build on GB200 can exceed vLLM-Omni's default 600-second timeout.
+
+## VeOmni HyperParallel backend (Ascend NPU)
+
+VeOmni 0.1.14 includes an optional HyperParallel adapter (`fsdp_mode: hyper_fsdp2`
+and `optimizer: hyper_muon`) for Ascend NPU. In `verl-omni`, HyperParallel is
+strictly opt-in and `hyper_parallel` is only imported when requested.
+
+Install the `hyper-parallel` revision pinned by VeOmni 0.1.14 alongside `veomni==0.1.14`:
+
+```bash
+uv pip install --no-deps \
+    "git+https://github.com/mindspore-ai/hyper-parallel.git@f570046629fa7f43428861cba0e54996e1ce6a3d"
+```
+
+Select `OmniVeOmniEngineConfig` and set `fsdp_mode=hyper_fsdp2` on both actor and
+reference engines (HyperParallel's VeOmni patch is process-global, so colocated
+engines must share the same FSDP backend):
+
+```bash
+actor_rollout_ref.actor.veomni._target_=verl_omni.workers.config.omni.OmniVeOmniEngineConfig \
++actor_rollout_ref.actor.veomni.fsdp_mode=hyper_fsdp2 \
++actor_rollout_ref.actor.veomni.hyper_parallel.comm_fusion=false \
++actor_rollout_ref.actor.veomni.hyper_parallel.comm_fusion_vit=null \
++actor_rollout_ref.actor.veomni.hyper_parallel.forward_prefetch_depth=1 \
++actor_rollout_ref.actor.veomni.hyper_parallel.backward_prefetch_depth=1 \
++actor_rollout_ref.actor.veomni.hyper_parallel.reduce_comm_interval=1 \
+actor_rollout_ref.ref.veomni._target_=verl_omni.workers.config.omni.OmniVeOmniEngineConfig \
+'+actor_rollout_ref.ref.veomni.fsdp_mode=${actor_rollout_ref.actor.veomni.fsdp_mode}' \
+'+actor_rollout_ref.ref.veomni.hyper_parallel=${actor_rollout_ref.actor.veomni.hyper_parallel}'
+```
+
+For the Qwen3-Omni NExT-QA NPU launcher, pass `FSDP_MODE=hyper_fsdp2` (and optionally
+`HYPER_COMM_FUSION`, `HYPER_COMM_FUSION_VIT`, `HYPER_FORWARD_PREFETCH_DEPTH`,
+`HYPER_BACKWARD_PREFETCH_DEPTH`, `HYPER_REDUCE_COMM_INTERVAL`):
+
+```bash
+FSDP_MODE=hyper_fsdp2 HYPER_COMM_FUSION=true \
+bash examples/gspo_trainer/qwen3_omni/run_qwen3_omni_thinker_gspo_veomni_npu_nextqa_v1.sh
+```
+
+`low_precision_reduce_scatter_comm=true` is not supported with `fsdp_mode=hyper_fsdp2`.

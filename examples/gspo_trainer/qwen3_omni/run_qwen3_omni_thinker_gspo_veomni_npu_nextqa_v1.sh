@@ -43,6 +43,54 @@ if [[ ! $ACTOR_EP =~ ^[1-9][0-9]*$ ]] || (( WORLD_SIZE_NPU % ACTOR_EP != 0 )); t
     exit 2
 fi
 
+FSDP_MODE=${FSDP_MODE:-fsdp2}
+HYPER_PARALLEL_ARGS=()
+case "$FSDP_MODE" in
+    fsdp2) ;;
+    hyper_fsdp2)
+        HYPER_COMM_FUSION=${HYPER_COMM_FUSION:-false}
+        HYPER_COMM_FUSION_VIT=${HYPER_COMM_FUSION_VIT:-null}
+        HYPER_FORWARD_PREFETCH_DEPTH=${HYPER_FORWARD_PREFETCH_DEPTH:-1}
+        HYPER_BACKWARD_PREFETCH_DEPTH=${HYPER_BACKWARD_PREFETCH_DEPTH:-1}
+        HYPER_REDUCE_COMM_INTERVAL=${HYPER_REDUCE_COMM_INTERVAL:-1}
+        HYPER_RESHARD_AFTER_BACKWARD=${HYPER_RESHARD_AFTER_BACKWARD:-true}
+        for name in HYPER_COMM_FUSION HYPER_RESHARD_AFTER_BACKWARD; do
+            case "${!name}" in
+                true|false) ;;
+                *) echo "$name must be 'true' or 'false', got '${!name}'." >&2; exit 2 ;;
+            esac
+        done
+        case "$HYPER_COMM_FUSION_VIT" in
+            null|true|false) ;;
+            *) echo "HYPER_COMM_FUSION_VIT must be 'null', 'true', or 'false', got '${HYPER_COMM_FUSION_VIT}'." >&2; exit 2 ;;
+        esac
+        for name in HYPER_FORWARD_PREFETCH_DEPTH HYPER_BACKWARD_PREFETCH_DEPTH HYPER_REDUCE_COMM_INTERVAL; do
+            if [[ ! ${!name} =~ ^[1-9][0-9]*$ ]]; then
+                echo "$name must be a positive integer, got '${!name}'." >&2
+                exit 2
+            fi
+        done
+        HYPER_PARALLEL_ARGS+=(
+            actor_rollout_ref.actor.veomni._target_=verl_omni.workers.config.omni.OmniVeOmniEngineConfig
+            +actor_rollout_ref.actor.veomni.fsdp_mode=hyper_fsdp2
+            "+actor_rollout_ref.actor.veomni.reshard_after_backward=${HYPER_RESHARD_AFTER_BACKWARD}"
+            "+actor_rollout_ref.actor.veomni.hyper_parallel.comm_fusion=${HYPER_COMM_FUSION}"
+            "+actor_rollout_ref.actor.veomni.hyper_parallel.comm_fusion_vit=${HYPER_COMM_FUSION_VIT}"
+            "+actor_rollout_ref.actor.veomni.hyper_parallel.forward_prefetch_depth=${HYPER_FORWARD_PREFETCH_DEPTH}"
+            "+actor_rollout_ref.actor.veomni.hyper_parallel.backward_prefetch_depth=${HYPER_BACKWARD_PREFETCH_DEPTH}"
+            "+actor_rollout_ref.actor.veomni.hyper_parallel.reduce_comm_interval=${HYPER_REDUCE_COMM_INTERVAL}"
+            actor_rollout_ref.ref.veomni._target_=verl_omni.workers.config.omni.OmniVeOmniEngineConfig
+            '+actor_rollout_ref.ref.veomni.fsdp_mode=${actor_rollout_ref.actor.veomni.fsdp_mode}'
+            '+actor_rollout_ref.ref.veomni.reshard_after_backward=${actor_rollout_ref.actor.veomni.reshard_after_backward}'
+            '+actor_rollout_ref.ref.veomni.hyper_parallel=${actor_rollout_ref.actor.veomni.hyper_parallel}'
+        )
+        ;;
+    *)
+        echo "FSDP_MODE must be 'fsdp2' or 'hyper_fsdp2', got '${FSDP_MODE}'." >&2
+        exit 2
+        ;;
+esac
+
 LEARNING_RATE=${LEARNING_RATE:-1e-6}
 EXPERIMENT_NAME=${EXPERIMENT_NAME:-qwen3_omni_nextqa_fullparam_veomni}
 OUTPUT_DIR=${OUTPUT_DIR:-"${SCRIPT_DIR}/../../../outputs/${EXPERIMENT_NAME}"}
@@ -211,5 +259,6 @@ python3 -m verl_omni.trainer.main_omni \
     trainer.logger='["console","tensorboard"]' \
     '+ray_kwargs.ray_init.runtime_env.env_vars.VERL_USE_EXTERNAL_MODULES=${oc.env:VERL_USE_EXTERNAL_MODULES,verl_omni}' \
     "+ray_kwargs.ray_init.runtime_env.env_vars.MULTI_STREAM_MEMORY_REUSE='${MULTI_STREAM_MEMORY_REUSE}'" \
+    ${HYPER_PARALLEL_ARGS[@]+"${HYPER_PARALLEL_ARGS[@]}"} \
     "$@" \
     2>&1 | tee "${LOG_FILE}"

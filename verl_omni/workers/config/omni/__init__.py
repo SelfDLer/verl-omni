@@ -13,13 +13,21 @@
 # limitations under the License.
 
 from . import model
-from .actor import OmniActorConfig, OmniLossConfig, OmniVeOmniActorConfig
+from .actor import (
+    HyperParallelFSDPConfig,
+    OmniActorConfig,
+    OmniLossConfig,
+    OmniVeOmniActorConfig,
+    OmniVeOmniEngineConfig,
+)
 from .distillation import OmniDistillationTeacherModelConfig
 from .model import *  # noqa: F401
 
 __all__ = list(model.__all__) + [
+    "HyperParallelFSDPConfig",
     "OmniLossConfig",
     "OmniActorConfig",
+    "OmniVeOmniEngineConfig",
     "OmniVeOmniActorConfig",
     "OmniDistillationTeacherModelConfig",
 ]

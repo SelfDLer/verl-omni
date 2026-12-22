@@ -44,6 +44,13 @@ _STRIPPED_ENV_VARS = (
     "ROLLOUT_MAX_NUM_SEQS",
     "MULTI_STREAM_MEMORY_REUSE",
     "VERL_USE_EXTERNAL_MODULES",
+    "FSDP_MODE",
+    "HYPER_COMM_FUSION",
+    "HYPER_COMM_FUSION_VIT",
+    "HYPER_FORWARD_PREFETCH_DEPTH",
+    "HYPER_BACKWARD_PREFETCH_DEPTH",
+    "HYPER_REDUCE_COMM_INTERVAL",
+    "HYPER_RESHARD_AFTER_BACKWARD",
     "RUN_TIME",
     "LOG_FILE",
 )
@@ -204,3 +211,48 @@ def test_veomni_launcher_instantiates_engine_configs(tmp_path):
         assert engine.strategy == "veomni"
         assert engine.mixed_precision is True
         assert engine.moe_implementation == "fused_npu"
+
+
+def test_veomni_launcher_hyper_parallel_mode_and_validation(tmp_path):
+    result = _launch(
+        tmp_path,
+        env_overrides={
+            "FSDP_MODE": "hyper_fsdp2",
+            "HYPER_COMM_FUSION": "true",
+            "HYPER_COMM_FUSION_VIT": "false",
+            "HYPER_FORWARD_PREFETCH_DEPTH": "2",
+            "HYPER_BACKWARD_PREFETCH_DEPTH": "2",
+            "HYPER_REDUCE_COMM_INTERVAL": "2",
+            "HYPER_RESHARD_AFTER_BACKWARD": "false",
+        },
+    )
+    values = _values(result)
+    assert values["actor_rollout_ref.actor.veomni._target_"] == "verl_omni.workers.config.omni.OmniVeOmniEngineConfig"
+    assert values["actor_rollout_ref.actor.veomni.fsdp_mode"] == "hyper_fsdp2"
+    assert values["actor_rollout_ref.actor.veomni.reshard_after_backward"] is False
+    assert values["actor_rollout_ref.actor.veomni.hyper_parallel.comm_fusion"] is True
+    assert values["actor_rollout_ref.actor.veomni.hyper_parallel.comm_fusion_vit"] is False
+    assert values["actor_rollout_ref.actor.veomni.hyper_parallel.forward_prefetch_depth"] == 2
+    assert values["actor_rollout_ref.actor.veomni.hyper_parallel.backward_prefetch_depth"] == 2
+    assert values["actor_rollout_ref.actor.veomni.hyper_parallel.reduce_comm_interval"] == 2
+    assert values["actor_rollout_ref.ref.veomni._target_"] == "verl_omni.workers.config.omni.OmniVeOmniEngineConfig"
+
+    invalid = _launch(tmp_path, env_overrides={"FSDP_MODE": "invalid"})
+    assert invalid.returncode == 2
+    assert not invalid.stdout
+
+
+def test_veomni_launcher_hyper_parallel_instantiates_engine_configs(tmp_path):
+    from verl.utils.config import omega_conf_to_dataclass
+
+    overrides = _argv(_launch(tmp_path, env_overrides={"FSDP_MODE": "hyper_fsdp2", "HYPER_COMM_FUSION": "true"}))
+    with initialize_config_dir(config_dir=str(ROOT / "verl_omni/trainer/config"), version_base=None):
+        config = compose(config_name="omni_trainer", overrides=overrides)
+    for role in ("actor", "ref"):
+        engine = omega_conf_to_dataclass(config.actor_rollout_ref[role].veomni)
+        assert engine.fsdp_mode == "hyper_fsdp2"
+        assert engine.hyper_parallel.comm_fusion is True
+        assert engine.hyper_parallel.comm_fusion_vit is None
+        assert engine.hyper_parallel.forward_prefetch_depth == 1
+        assert engine.hyper_parallel.backward_prefetch_depth == 1
+        assert engine.hyper_parallel.reduce_comm_interval == 1
