@@ -177,7 +177,10 @@ def test_activate_builds_veomni_fsdp_config_and_invokes_patch():
 
     captured = []
     hp_veomni_mod = SimpleNamespace(apply_hyper_parallel_patch=lambda cfg: captured.append(cfg))
-    veomni_args_mod = SimpleNamespace(FSDPConfig=_FsdpCfg, HyperParallelFSDPConfig=_HyperCfg)
+    # Mirror VeOmni 0.1.14 where veomni.arguments exports FSDPConfig while
+    # HyperParallelFSDPConfig lives in veomni.arguments.arguments_types.
+    veomni_args_mod = SimpleNamespace(FSDPConfig=_FsdpCfg)
+    veomni_arg_types_mod = SimpleNamespace(HyperParallelFSDPConfig=_HyperCfg)
     engine_cfg = SimpleNamespace(
         fsdp_mode="hyper_fsdp2",
         enable_full_shard=True,
@@ -201,6 +204,7 @@ def test_activate_builds_veomni_fsdp_config_and_invokes_patch():
             "hyper_parallel.integration.veomni": hp_veomni_mod,
             "veomni": ModuleType("veomni"),
             "veomni.arguments": veomni_args_mod,
+            "veomni.arguments.arguments_types": veomni_arg_types_mod,
         }
     ):
         assert hp_bridge.activate_hyper_parallel(engine_cfg, optim_cfg) is True

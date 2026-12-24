@@ -144,8 +144,15 @@ def activate_hyper_parallel(engine_config: Any, optimizer_config: Any = None) ->
     fsdp_config_cls = veomni_args.FSDPConfig
     hp_config_cls = getattr(veomni_args, "HyperParallelFSDPConfig", None)
     if hp_config_cls is None:
+        try:
+            veomni_arg_types = import_module("veomni.arguments.arguments_types")
+        except ImportError:
+            veomni_arg_types = None
+        hp_config_cls = getattr(veomni_arg_types, "HyperParallelFSDPConfig", None)
+    if hp_config_cls is None:
         raise RuntimeError(
-            "The installed VeOmni does not expose veomni.arguments.HyperParallelFSDPConfig; "
+            "The installed VeOmni does not expose HyperParallelFSDPConfig "
+            "(checked veomni.arguments and veomni.arguments.arguments_types); "
             "upgrade to veomni>=0.1.14 to use HyperParallel."
         )
 
