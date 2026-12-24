@@ -37,6 +37,7 @@ __all__ = [
     "export_hyper_weights",
     "is_hyper_fsdp_enabled",
     "is_hyper_muon_enabled",
+    "move_hyper_main_grads",
     "offload_hyper_model_to_cpu",
     "reshard_hyper_module",
     "uses_hyper_model",
@@ -336,7 +337,20 @@ def reshard_hyper_module(module: torch.nn.Module) -> None:
 
 
 @torch.no_grad()
-def offload_hyper_model_to_cpu(module: torch.nn.Module, empty_cache: bool = True) -> None:
+def move_hyper_main_grads(module: torch.nn.Module, device: Any) -> None:
+    """Move any Hyper FSDP ``param.main_grad`` buffers to *device*."""
+    for param in module.parameters():
+        main_grad = getattr(param, "main_grad", None)
+        if isinstance(main_grad, torch.Tensor):
+            param.main_grad = main_grad.to(device)
+
+
+@torch.no_grad()
+def offload_hyper_model_to_cpu(
+    module: torch.nn.Module,
+    empty_cache: bool = True,
+    offload_grad: bool = True,
+) -> None:
     """Offload a Hyper FSDP module to CPU using ``module.to('cpu')``.
 
     ``verl``'s ``offload_veomni_model_to_cpu`` calls ``model.cpu()``, which
@@ -347,6 +361,8 @@ def offload_hyper_model_to_cpu(module: torch.nn.Module, empty_cache: bool = True
     """
     reshard_hyper_module(module)
     module.to("cpu")
+    if offload_grad:
+        move_hyper_main_grads(module, "cpu")
     if empty_cache:
         from verl.utils.device import get_torch_device
 

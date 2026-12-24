@@ -320,6 +320,8 @@ def test_omni_engine_hyper_seams_end_to_end():
             events.append("eval_exit")
 
         def to(self, device: str, model: bool = True, optimizer: bool = True, grad: bool = True):
+            if grad:
+                assert model, "Gradient buffers must be moved to device along with model parameters"
             events.append(("base_to", device, model, optimizer, grad))
 
     engine_mod = _load_omni_engine_with_base(_BaseEngine)
@@ -409,7 +411,8 @@ def test_omni_engine_hyper_seams_end_to_end():
         "veomni.models.checkpoint.convert": SimpleNamespace(export_weights=_hp_wrapped_export),
         "verl.utils": ModuleType("verl.utils"),
         "verl.utils.device": SimpleNamespace(
-            get_torch_device=lambda: SimpleNamespace(empty_cache=lambda: offload_events.append("empty_cache"))
+            get_device_id=lambda: 0,
+            get_torch_device=lambda: SimpleNamespace(empty_cache=lambda: offload_events.append("empty_cache")),
         ),
         "verl.utils.model": SimpleNamespace(convert_weight_keys=lambda d, m: d),
         "verl.workers.engine.veomni.utils": SimpleNamespace(
@@ -494,14 +497,18 @@ def test_omni_engine_hyper_seams_end_to_end():
         assert offload_events == ["load", "empty_cache"]
         assert engine.module.to_calls[-1] == (("cpu",), {})
 
-        # Engine to('cpu') offloads Hyper model via module.to('cpu') and delegates optimizer to base.
+        # Engine to('cpu') offloads Hyper model via module.to('cpu') without tripping BaseEngine's grad assert.
         offload_events.clear()
         to_count_before = len(engine.module.to_calls)
         engine.to("cpu", model=True, optimizer=True, grad=True)
         assert len(engine.module.to_calls) == to_count_before + 1
         assert engine.module.to_calls[-1] == (("cpu",), {})
         assert offload_events == ["empty_cache"]
-        assert ("base_to", "cpu", False, True, True) in events
+        assert ("base_to", "cpu", False, True, False) in events
+
+        # Passing model=False, grad=True still surfaces BaseEngine's assertion.
+        with pytest.raises(AssertionError, match="Gradient buffers"):
+            engine.to("cpu", model=False, optimizer=False, grad=True)
 
         # Eval mode reshards HSDPModule before exiting base context.
         reshards_before = engine.module.reshard_calls

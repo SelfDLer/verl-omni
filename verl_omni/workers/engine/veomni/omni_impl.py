@@ -197,9 +197,17 @@ class OmniVeOmniEngine(VeOmniEngineWithLMHead):
 
     def to(self, device: str, model: bool = True, optimizer: bool = True, grad: bool = True) -> None:
         """Offload Hyper FSDP modules via ``module.to('cpu')`` instead of ``module.cpu()``."""
-        if device == "cpu" and model and self._uses_hyper_module():
-            _hyper_parallel_bridge().offload_hyper_model_to_cpu(self.module)
-            super().to(device=device, model=False, optimizer=optimizer, grad=grad)
+        if self._uses_hyper_module():
+            if device == "cpu" and model:
+                _hyper_parallel_bridge().offload_hyper_model_to_cpu(self.module, offload_grad=grad)
+                # BaseEngine.to asserts ``model`` when ``grad=True``; grad buffers moved above.
+                super().to(device=device, model=False, optimizer=optimizer, grad=False)
+                return
+            super().to(device=device, model=model, optimizer=optimizer, grad=grad)
+            if device != "cpu" and model and grad:
+                from verl.utils.device import get_device_id
+
+                _hyper_parallel_bridge().move_hyper_main_grads(self.module, get_device_id())
             return
         super().to(device=device, model=model, optimizer=optimizer, grad=grad)
 
