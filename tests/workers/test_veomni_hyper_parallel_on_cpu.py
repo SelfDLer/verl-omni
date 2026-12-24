@@ -248,9 +248,17 @@ def test_omni_engine_hyper_seams_end_to_end():
             self.weight = torch.nn.Parameter(torch.ones(2, 2))
             self.config = SimpleNamespace(model_type="dummy")
             self.reshard_calls = 0
+            self.to_calls = []
 
         def reshard(self):
             self.reshard_calls += 1
+
+        def to(self, *args, **kwargs):
+            self.to_calls.append((args, kwargs))
+            return self
+
+        def cpu(self):
+            raise AssertionError("Hyper FSDP offload must call module.to('cpu'), not module.cpu()")
 
         def get_optimizer_pre_hook(self, module, config, dp_mode):
             return f"hook:{dp_mode}"
@@ -310,6 +318,9 @@ def test_omni_engine_hyper_seams_end_to_end():
             events.append("eval_enter")
             yield "ctx_val"
             events.append("eval_exit")
+
+        def to(self, device: str, model: bool = True, optimizer: bool = True, grad: bool = True):
+            events.append(("base_to", device, model, optimizer, grad))
 
     engine_mod = _load_omni_engine_with_base(_BaseEngine)
     fake_opt = _FakeHyperOptimizer()
@@ -397,10 +408,15 @@ def test_omni_engine_hyper_seams_end_to_end():
         "veomni.models.checkpoint": SimpleNamespace(get_checkpoint_tensor_converter=lambda m: None),
         "veomni.models.checkpoint.convert": SimpleNamespace(export_weights=_hp_wrapped_export),
         "verl.utils": ModuleType("verl.utils"),
+        "verl.utils.device": SimpleNamespace(
+            get_torch_device=lambda: SimpleNamespace(empty_cache=lambda: offload_events.append("empty_cache"))
+        ),
         "verl.utils.model": SimpleNamespace(convert_weight_keys=lambda d, m: d),
         "verl.workers.engine.veomni.utils": SimpleNamespace(
             load_veomni_model_to_gpu=lambda m: offload_events.append("load"),
-            offload_veomni_model_to_cpu=lambda m: offload_events.append("offload"),
+            offload_veomni_model_to_cpu=lambda m: (_ for _ in ()).throw(
+                AssertionError("verl offload_veomni_model_to_cpu (model.cpu()) must not run for Hyper FSDP")
+            ),
             veomni_shard_export=_fake_shard_export,
         ),
     }
@@ -460,24 +476,36 @@ def test_omni_engine_hyper_seams_end_to_end():
         assert fake_opt.zero_grad_calls == 1
         assert len(clip_calls) == 2
 
-        # Weight export passes skip_frozen_ple and preserves load/offload lifecycle.
+        # Weight export passes skip_frozen_ple and offloads back via module.to('cpu').
         gen, peft = engine._export_per_tensor_param(skip_frozen_ple=True)
         assert peft is None
         exported = list(gen)
         assert len(exported) == 1
         assert exported[0][0] == "weight"
         assert ("export", True) in events
-        assert offload_events == ["load", "offload"]
+        assert offload_events == ["load", "empty_cache"]
+        assert engine.module.to_calls[-1] == (("cpu",), {})
 
-        # Shard export wraps module with Torch DTensor views and offloads back.
+        # Shard export wraps module with Torch DTensor views and offloads back via module.to('cpu').
         offload_events.clear()
         shard_gen, meta = engine.get_per_tensor_param_shard()
         assert meta == {"meta": True}
         assert len(list(shard_gen)) == 1
-        assert offload_events == ["load", "offload"]
+        assert offload_events == ["load", "empty_cache"]
+        assert engine.module.to_calls[-1] == (("cpu",), {})
+
+        # Engine to('cpu') offloads Hyper model via module.to('cpu') and delegates optimizer to base.
+        offload_events.clear()
+        to_count_before = len(engine.module.to_calls)
+        engine.to("cpu", model=True, optimizer=True, grad=True)
+        assert len(engine.module.to_calls) == to_count_before + 1
+        assert engine.module.to_calls[-1] == (("cpu",), {})
+        assert offload_events == ["empty_cache"]
+        assert ("base_to", "cpu", False, True, True) in events
 
         # Eval mode reshards HSDPModule before exiting base context.
+        reshards_before = engine.module.reshard_calls
         with engine.eval_mode() as ctx_val:
             assert ctx_val == "ctx_val"
-            assert engine.module.reshard_calls == 0
-        assert engine.module.reshard_calls == 1
+            assert engine.module.reshard_calls == reshards_before
+        assert engine.module.reshard_calls == reshards_before + 1

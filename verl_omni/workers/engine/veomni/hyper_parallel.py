@@ -37,6 +37,7 @@ __all__ = [
     "export_hyper_weights",
     "is_hyper_fsdp_enabled",
     "is_hyper_muon_enabled",
+    "offload_hyper_model_to_cpu",
     "reshard_hyper_module",
     "uses_hyper_model",
     "wrap_hyper_module_for_checkpoint",
@@ -332,3 +333,21 @@ def reshard_hyper_module(module: torch.nn.Module) -> None:
                 resharded = True
     if not resharded and hasattr(module, "reshard") and callable(module.reshard):
         module.reshard()
+
+
+@torch.no_grad()
+def offload_hyper_model_to_cpu(module: torch.nn.Module, empty_cache: bool = True) -> None:
+    """Offload a Hyper FSDP module to CPU using ``module.to('cpu')``.
+
+    ``verl``'s ``offload_veomni_model_to_cpu`` calls ``model.cpu()``, which
+    dispatches ``Tensor.cpu`` through Hyper's DTensor op table where ``cpu`` has
+    no registered sharding rule. ``module.to('cpu')`` instead invokes
+    ``HyperDTensor.to('cpu')`` and lets ``HSDPModule._apply`` reshard and reset
+    sharded parameter bookkeeping cleanly.
+    """
+    reshard_hyper_module(module)
+    module.to("cpu")
+    if empty_cache:
+        from verl.utils.device import get_torch_device
+
+        get_torch_device().empty_cache()

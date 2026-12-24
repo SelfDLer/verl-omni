@@ -141,7 +141,7 @@ class OmniVeOmniEngine(VeOmniEngineWithLMHead):
 
         from veomni.models.checkpoint import get_checkpoint_tensor_converter
         from verl.utils.model import convert_weight_keys
-        from verl.workers.engine.veomni.utils import load_veomni_model_to_gpu, offload_veomni_model_to_cpu
+        from verl.workers.engine.veomni.utils import load_veomni_model_to_gpu
 
         manual_offload = not getattr(self, "_uses_fsdp2_cpu_offload_policy", False)
         if manual_offload:
@@ -166,7 +166,7 @@ class OmniVeOmniEngine(VeOmniEngineWithLMHead):
                 yield from exported
             finally:
                 if manual_offload and self._is_offload_param:
-                    offload_veomni_model_to_cpu(self.module)
+                    _hyper_parallel_bridge().offload_hyper_model_to_cpu(self.module)
 
         return _with_offload_back(), None
 
@@ -177,7 +177,6 @@ class OmniVeOmniEngine(VeOmniEngineWithLMHead):
 
         from verl.workers.engine.veomni.utils import (
             load_veomni_model_to_gpu,
-            offload_veomni_model_to_cpu,
             veomni_shard_export,
         )
 
@@ -192,9 +191,83 @@ class OmniVeOmniEngine(VeOmniEngineWithLMHead):
                 yield from gen
             finally:
                 if manual_offload and self._is_offload_param:
-                    offload_veomni_model_to_cpu(self.module)
+                    _hyper_parallel_bridge().offload_hyper_model_to_cpu(self.module)
 
         return _with_offload_back(), meta
+
+    def to(self, device: str, model: bool = True, optimizer: bool = True, grad: bool = True) -> None:
+        """Offload Hyper FSDP modules via ``module.to('cpu')`` instead of ``module.cpu()``."""
+        if device == "cpu" and model and self._uses_hyper_module():
+            _hyper_parallel_bridge().offload_hyper_model_to_cpu(self.module)
+            super().to(device=device, model=False, optimizer=optimizer, grad=grad)
+            return
+        super().to(device=device, model=model, optimizer=optimizer, grad=grad)
+
+    def save_checkpoint(
+        self,
+        local_path: str,
+        hdfs_path: str | None = None,
+        global_step: int = 0,
+        max_ckpt_to_keep: int | None = None,
+        **kwargs,
+    ) -> None:
+        """Save VeOmni checkpoint while offloading Hyper FSDP modules via ``to('cpu')``."""
+        if not self._uses_hyper_module():
+            return super().save_checkpoint(
+                local_path=local_path,
+                hdfs_path=hdfs_path,
+                global_step=global_step,
+                max_ckpt_to_keep=max_ckpt_to_keep,
+                **kwargs,
+            )
+
+        from verl.workers.engine.veomni.utils import load_veomni_model_to_gpu
+
+        origin_module_device = next(self.module.parameters()).device.type
+        if (self._is_offload_param or origin_module_device == "cpu") and not getattr(
+            self, "_uses_fsdp2_cpu_offload_policy", False
+        ):
+            load_veomni_model_to_gpu(self.module)
+
+        self.checkpoint_manager.save_checkpoint(
+            local_path=local_path, hdfs_path=hdfs_path, global_step=global_step, max_ckpt_to_keep=max_ckpt_to_keep
+        )
+
+        torch.distributed.barrier()
+        if self._is_offload_param:
+            _hyper_parallel_bridge().offload_hyper_model_to_cpu(self.module)
+
+    def load_checkpoint(
+        self,
+        local_path: str,
+        hdfs_path: str | None = None,
+        del_local_after_load: int = True,
+        **kwargs,
+    ) -> None:
+        """Load VeOmni checkpoint while offloading Hyper FSDP modules via ``to('cpu')``."""
+        if not self._uses_hyper_module():
+            return super().load_checkpoint(
+                local_path=local_path,
+                hdfs_path=hdfs_path,
+                del_local_after_load=del_local_after_load,
+                **kwargs,
+            )
+
+        from verl.workers.engine.veomni.utils import load_veomni_model_to_gpu, offload_veomni_optimizer
+
+        if self._is_offload_param and not getattr(self, "_uses_fsdp2_cpu_offload_policy", False):
+            load_veomni_model_to_gpu(self.module)
+
+        self.checkpoint_manager.load_checkpoint(
+            local_path=local_path, hdfs_path=hdfs_path, del_local_after_load=del_local_after_load
+        )
+
+        torch.distributed.barrier()
+        if self._is_offload_param:
+            _hyper_parallel_bridge().offload_hyper_model_to_cpu(self.module)
+
+        if self._is_offload_optimizer:
+            offload_veomni_optimizer(self.optimizer)
 
     @contextmanager
     def eval_mode(self, **kwargs):
