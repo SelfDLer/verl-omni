@@ -96,6 +96,8 @@ class OmniVeOmniEngine(VeOmniEngineWithLMHead):
             raise TypeError(
                 f"OmniModelBase.prepare_model_inputs must return a dict, got {type(model_inputs).__name__}."
             )
+        if self._uses_hyper_module():
+            model_inputs = _hyper_parallel_bridge().move_hyper_inputs_to_device(self.module, model_inputs)
         return model_inputs, output_args
 
     def _build_model_optimizer(self):

@@ -319,6 +319,9 @@ def test_omni_engine_hyper_seams_end_to_end():
             yield "ctx_val"
             events.append("eval_exit")
 
+        def prepare_model_inputs(self, micro_batch):
+            return dict(micro_batch), {"pad_size": 0}
+
         def to(self, device: str, model: bool = True, optimizer: bool = True, grad: bool = True):
             if grad:
                 assert model, "Gradient buffers must be moved to device along with model parameters"
@@ -451,8 +454,30 @@ def test_omni_engine_hyper_seams_end_to_end():
     with _patch_modules(stubs):
         engine = engine_mod.OmniVeOmniEngine(SimpleNamespace(), engine_cfg, optim_cfg, SimpleNamespace())
         assert events[:2] == [("patch", "hyper_fsdp2"), "base_init"]
-        engine.model_adapter_cls = SimpleNamespace(configure_veomni_trainable_params=lambda m, cfg: None)
+        engine.model_adapter_cls = SimpleNamespace(
+            configure_veomni_trainable_params=lambda m, cfg: None,
+            prepare_model_inputs=lambda model_inputs, micro_batch, cfg: model_inputs,
+        )
         engine.initialize()
+
+        # prepare_model_inputs moves CPU multimodal inputs to the Hyper FSDP compute device.
+        engine.module.hsdp_scheduler = SimpleNamespace(device=torch.device("meta"))
+        prepared_inputs, prepared_args = engine.prepare_model_inputs(
+            {
+                "input_ids": torch.zeros((1, 4), dtype=torch.long, device="meta"),
+                "input_features": torch.zeros((8, 128)),
+                "pixel_values_videos": torch.zeros((4, 3)),
+                "cu_seqlens_cpu": torch.tensor([0, 4], dtype=torch.int32),
+                "multimodal_metadata": {"vit_video_cu_seqlens": torch.tensor([0, 4], dtype=torch.int32)},
+                "use_cache": False,
+            }
+        )
+        assert prepared_args == {"pad_size": 0}
+        assert prepared_inputs["input_features"].device.type == "meta"
+        assert prepared_inputs["pixel_values_videos"].device.type == "meta"
+        assert prepared_inputs["multimodal_metadata"]["vit_video_cu_seqlens"].device.type == "meta"
+        assert prepared_inputs["cu_seqlens_cpu"].device.type == "cpu"
+        assert prepared_inputs["use_cache"] is False
 
         # Checkpoint manager model proxy routes state_dict/load_state_dict to Hyper Torch views.
         assert engine.checkpoint_manager.model.config.model_type == "dummy"

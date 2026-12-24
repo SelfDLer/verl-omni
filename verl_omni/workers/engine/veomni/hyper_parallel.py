@@ -37,6 +37,7 @@ __all__ = [
     "export_hyper_weights",
     "is_hyper_fsdp_enabled",
     "is_hyper_muon_enabled",
+    "move_hyper_inputs_to_device",
     "move_hyper_main_grads",
     "offload_hyper_model_to_cpu",
     "reshard_hyper_module",
@@ -343,6 +344,54 @@ def move_hyper_main_grads(module: torch.nn.Module, device: Any) -> None:
         main_grad = getattr(param, "main_grad", None)
         if isinstance(main_grad, torch.Tensor):
             param.main_grad = main_grad.to(device)
+
+
+def _resolve_hyper_input_device(module: torch.nn.Module, model_inputs: Mapping[str, Any]) -> Any:
+    """Resolve the accelerator device expected by a Hyper FSDP root module."""
+    scheduler_device = getattr(getattr(module, "hsdp_scheduler", None), "device", None)
+    if scheduler_device is not None:
+        return scheduler_device
+    input_ids = model_inputs.get("input_ids")
+    if isinstance(input_ids, torch.Tensor) and input_ids.device.type != "cpu":
+        return input_ids.device
+    for value in model_inputs.values():
+        if isinstance(value, torch.Tensor) and value.device.type != "cpu":
+            return value.device
+    return None
+
+
+def _move_value_to_device(value: Any, device: Any) -> Any:
+    """Recursively move tensors to *device*, leaving ``*_cpu`` dict entries on CPU."""
+    if isinstance(value, torch.Tensor):
+        return value if value.device == device else value.to(device)
+    if isinstance(value, dict):
+        return {
+            key: val if isinstance(key, str) and key.endswith("_cpu") else _move_value_to_device(val, device)
+            for key, val in value.items()
+        }
+    if isinstance(value, list):
+        return [_move_value_to_device(item, device) for item in value]
+    if isinstance(value, tuple):
+        moved = tuple(_move_value_to_device(item, device) for item in value)
+        return type(value)(*moved) if hasattr(value, "_fields") else moved
+    return value
+
+
+def move_hyper_inputs_to_device(
+    module: torch.nn.Module,
+    model_inputs: dict[str, Any],
+) -> dict[str, Any]:
+    """Move CPU model input tensors to the Hyper FSDP compute device.
+
+    PyTorch FSDP2's root forward pre-hook moves CPU kwargs to the module device
+    via ``_to_kwargs``; HyperParallel's ``HSDPSchedulerV2`` only casts float
+    dtypes without changing device. ``verl`` builds ``multi_modal_inputs`` on
+    CPU, so transfer remaining tensor inputs here before ``module(**inputs)``.
+    """
+    device = _resolve_hyper_input_device(module, model_inputs)
+    if device is None or getattr(device, "type", None) == "cpu" or device == "cpu":
+        return model_inputs
+    return _move_value_to_device(model_inputs, device)
 
 
 @torch.no_grad()
